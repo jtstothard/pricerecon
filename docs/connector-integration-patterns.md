@@ -54,7 +54,12 @@ A connector that keeps a slower lane as fallback should fall back only on
 `bot_blocked`, so timeouts and HTTP errors stay visible (see `dell_uk.py`).
 
 Examples: `overclockers` (template), `dell_uk` (Python, with FlareSolverr and
-Playwright fallback), `amazon_uk` (its own session).
+Playwright fallback), `ao` (Python, FlareSolverr fallback for a path Cloudflare
+still challenges), `amazon_uk` (its own session).
+
+Before building any HTML route, also check whether the site's own search box
+calls a third-party search API (Salesfire, Algolia, Klevu, Bloomreach). Box's
+does, and that API is open where the site itself is challenged (`box.py`).
 
 ---
 
