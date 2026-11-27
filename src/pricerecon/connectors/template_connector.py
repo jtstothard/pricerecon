@@ -18,6 +18,7 @@ from pricerecon.connectors.base import BaseConnector
 from pricerecon.connectors.external_browser import as_connector_degraded_error
 from pricerecon.connectors.flaresolverr import FlareSolverrClient
 from pricerecon.connectors.html import SelectorConfig, parse_listings_from_html
+from pricerecon.connectors.impersonated_http import fetch_impersonated
 from pricerecon.connectors.status import ConnectorDegradedError, ConnectorStatus
 from pricerecon.models import NormalizedListing, SourceType
 
@@ -34,6 +35,9 @@ class TemplateDefinition:
     pagination_next: str | None = None
     use_flare_solverr: bool = False
     flaresolverr_url: str | None = None
+    # curl_cffi browser fingerprint (e.g. "chrome124") for sources whose WAF
+    # only checks the TLS fingerprint; takes precedence over FlareSolverr.
+    impersonate: str | None = None
     category: str | None = None
     disabled: bool = False
     disabled_reason: str | None = None
@@ -54,6 +58,7 @@ class TemplateConnector(BaseConnector):
             selectors=SelectorConfig(**template_config["selectors"]),
             pagination_next=template_config.get("pagination_next"),
             use_flare_solverr=bool(template_config.get("use_flare_solverr", False)),
+            impersonate=template_config.get("impersonate"),
             flaresolverr_url=(
                 flaresolverr_url
                 or os.getenv("PRICERECON_FLARESOLVERR_URL")
@@ -90,6 +95,10 @@ class TemplateConnector(BaseConnector):
             if browser_result.degraded or not browser_result.rendered.html:
                 raise as_connector_degraded_error(browser_result, self.connector_id)
             return browser_result.rendered.html
+        if self.template.impersonate:
+            return await fetch_impersonated(
+                url, connector_id=self.connector_id, impersonate=self.template.impersonate
+            )
         if self.template.use_flare_solverr:
             endpoint = self.template.flaresolverr_url
             if not endpoint:

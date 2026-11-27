@@ -1,6 +1,9 @@
-"""WAF-blocked retail connectors (Scan, Overclockers, Box, Currys).
+"""WAF-blocked retail connectors (Scan, Box, Currys).
 
-These four retailers have been diagnosed with source-side WAF blocking causing
+Overclockers moved to a template connector on 2026-11-27 once a browser TLS
+fingerprint was found to pass its Cloudflare rules.
+
+These retailers have been diagnosed with source-side WAF blocking causing
 Byparr/FlareSolverr to timeout. All return HTTP 403 to direct requests and
 present JavaScript challenges that prevent Playwright page load completion
 within 60 seconds.
@@ -80,20 +83,6 @@ class ScanConnector(TimeoutRetailerConnector):
     CONNECTOR_ID = "scan"
     BASE_URL = "https://www.scan.co.uk"
     RETAILER_NAME = "Scan"
-
-
-class OverclockersConnector(TimeoutRetailerConnector):
-    """Overclockers.co.uk connector (WAF-blocked)."""
-
-    CONNECTOR_ID = "overclockers"
-    BASE_URL = "https://www.overclockers.co.uk"
-    RETAILER_NAME = "Overclockers"
-    WAF_DESCRIPTION = "Cloudflare Turnstile WAF protection (HTTP 403)"
-    WAF_EVIDENCE = (
-        "Captured direct HTTP 403 and Turnstile challenge responses from "
-        "Direct HTTP, Playwright, Camofox, and CloakBrowser transport tests"
-    )
-    DIAGNOSIS_TASK = "TASK-XXXX"
 
 
 class BoxConnector(TimeoutRetailerConnector):
