@@ -1,0 +1,126 @@
+{
+ "client": "dc05fe9d-0efc-498e-ba69-80a155aacbe0",
+ "original_query": "rtx 5070",
+ "corrected_query": "rtx 5070",
+ "total_pages": 56,
+ "total_results": 2213,
+ "is_exact_search": false,
+ "products": [
+  {
+   "id": "GeForce RTX 3050 VENTUS 2X E 6G OC",
+   "title": "MSI GeForce RTX 3050 VENTUS 2X E 6GB OC Graphics Card",
+   "brand": "MSI",
+   "price": {
+    "original_min": 284.99,
+    "original_max": 284.99,
+    "min": 284.99,
+    "max": 284.99,
+    "savings": 0,
+    "savings_min": 0,
+    "discount_percentage_min": 0,
+    "discount_percentage_max": 0,
+    "currency": "GBP",
+    "unit": null
+   },
+   "image_url": "https://media.box.co.uk/product/c/1/c1ad3bb3f6661f8583d618a7d42cf60f.jpg?1=1&height=500",
+   "image_ts": 0,
+   "images": {
+    "black": "https://media.box.co.uk/product/c/1/c1ad3bb3f6661f8583d618a7d42cf60f.jpg?1=1&height=500"
+   },
+   "link": "https://box.co.uk/msi-geforce-rtx-3050-ventus-2x-e-6g-oc-6gb-gddr6",
+   "links": {
+    "black": "https://box.co.uk/msi-geforce-rtx-3050-ventus-2x-e-6g-oc-6gb-gddr6"
+   },
+   "in_stock": true,
+   "docid": 18960,
+   "score": 4258.14181093397
+  },
+  {
+   "id": "GEFORCE RTX 5060 TI 8G VENTUS 2X OC PLUS",
+   "title": "MSI GeForce RTX 5060 Ti VENTUS 2X 8G OC PLUS Graphics Card",
+   "brand": "MSI",
+   "price": {
+    "original_min": 519.99,
+    "original_max": 519.99,
+    "min": 509.99,
+    "max": 509.99,
+    "savings": 10,
+    "savings_min": 10,
+    "discount_percentage_min": 1,
+    "discount_percentage_max": 1,
+    "currency": "GBP",
+    "unit": null
+   },
+   "image_url": "https://media.box.co.uk/product/8/d/8d3b90846b57f397aceaf5a58414c6c2.jpg?1=1&height=500",
+   "image_ts": 1763999184,
+   "images": {
+    "grey": "https://media.box.co.uk/product/8/d/8d3b90846b57f397aceaf5a58414c6c2.jpg?1=1&height=500"
+   },
+   "link": "https://box.co.uk/rtx-5060-ti-8g-ventus-2x-oc-plus-msi-graphics-card",
+   "links": {
+    "grey": "https://box.co.uk/rtx-5060-ti-8g-ventus-2x-oc-plus-msi-graphics-card"
+   },
+   "in_stock": true,
+   "docid": 18959,
+   "score": 3765.7452870113734
+  },
+  {
+   "id": "GEFORCE RTX 5070 12G GAMING TRIO OC",
+   "title": "MSI Geforce RTX 5070 GAMING TRIO 12GB OC Graphics Card",
+   "brand": "MSI",
+   "price": {
+    "original_min": 909.99,
+    "original_max": 909.99,
+    "min": 859.99,
+    "max": 859.99,
+    "savings": 50,
+    "savings_min": 50,
+    "discount_percentage_min": 5,
+    "discount_percentage_max": 5,
+    "currency": "GBP",
+    "unit": null
+   },
+   "image_url": "https://media.box.co.uk/product/6/c/6c5a42166df1ad2750617866c3bb59c2.jpg?1=1&height=500",
+   "image_ts": 0,
+   "images": {
+    "black": "https://media.box.co.uk/product/6/c/6c5a42166df1ad2750617866c3bb59c2.jpg?1=1&height=500"
+   },
+   "link": "https://box.co.uk/msi-rtx-5070-12g-gaming-trio-oc-graphics-card",
+   "links": {
+    "black": "https://box.co.uk/msi-rtx-5070-12g-gaming-trio-oc-graphics-card"
+   },
+   "in_stock": false,
+   "docid": 4028,
+   "score": 38895.16830283442
+  },
+  {
+   "id": "GEFORCE RTX 5070 TI 16G VENTUS 3X OC",
+   "title": "MSI Geforce RTX 5070 TI VENTUS 3X 16GB OC Graphics Card",
+   "brand": "MSI",
+   "price": {
+    "original_min": 1099.95,
+    "original_max": 1099.95,
+    "min": 1099.95,
+    "max": 1099.95,
+    "savings": 0,
+    "savings_min": 0,
+    "discount_percentage_min": 0,
+    "discount_percentage_max": 0,
+    "currency": "GBP",
+    "unit": null
+   },
+   "image_url": "https://media.box.co.uk/product/b/3/b3a21b73654852d234ad82eec9b9bc6e.jpg?1=1&height=500",
+   "image_ts": 0,
+   "images": {
+    "grey": "https://media.box.co.uk/product/b/3/b3a21b73654852d234ad82eec9b9bc6e.jpg?1=1&height=500"
+   },
+   "link": "https://box.co.uk/msi-16gb-graphcis-card-rtx-5070-ti-16g-ventus-3x-oc",
+   "links": {
+    "grey": "https://box.co.uk/msi-16gb-graphcis-card-rtx-5070-ti-16g-ventus-3x-oc"
+   },
+   "in_stock": false,
+   "docid": 8397,
+   "score": 41478.38763356167
+  }
+ ]
+}

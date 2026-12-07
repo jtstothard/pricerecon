@@ -1,9 +1,10 @@
-"""Dell UK connector backed by Playwright browser rendering.
+"""Dell UK connector for search and product listing pages.
 
-Dell's public UK listings are accessible in a browser but often block direct HTTP
-fetches and rely on dynamic page content. This connector uses the shared browser
-client, parses visible product cards, and normalizes the result set for laptops
-and other Dell UK product listing pages.
+Dell's Akamai rules deny plain HTTP clients by TLS fingerprint but serve the
+full server-rendered listing HTML to a request with a browser fingerprint
+(verified from the production container, 2026-11-27). That direct lane runs
+first; FlareSolverr or the shared Playwright browser client are the fallback
+when Dell challenges the fingerprinted request too.
 """
 
 from __future__ import annotations
@@ -14,13 +15,14 @@ import os
 import re
 from decimal import Decimal, InvalidOperation
 from typing import Any
-from urllib.parse import quote_plus, urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 from selectolax.parser import HTMLParser, Node
 
 from pricerecon.connectors.base import BaseConnector
 from pricerecon.connectors.browser_client import BrowserClient
 from pricerecon.connectors.flaresolverr import FlareSolverrClient
+from pricerecon.connectors.impersonated_http import DEFAULT_IMPERSONATE, fetch_impersonated
 from pricerecon.connectors.status import ConnectorDegradedError, ConnectorStatus
 from pricerecon.connectors.specs import extract_specs
 from pricerecon.models import NormalizedListing, SourceType, StockState
@@ -39,7 +41,7 @@ _ORDER_CODE_RE = re.compile(r"Order Code\s+([A-Za-z0-9_-]+)", re.IGNORECASE)
 
 
 class DellUKConnector(BaseConnector):
-    """Playwright-backed Dell UK connector for product listing pages."""
+    """Dell UK connector: fingerprinted HTTP first, browser lanes as fallback."""
 
     CONNECTOR_ID = "dell_uk"
     BASE_URL = "https://www.dell.com/en-uk"
@@ -51,10 +53,13 @@ class DellUKConnector(BaseConnector):
         browser_client: BrowserClient | None = None,
         flaresolverr_url: str | None = None,
         config: dict[str, Any] | None = None,
+        impersonate: str | None = DEFAULT_IMPERSONATE,
     ) -> None:
         self._browser_client = browser_client or BrowserClient()
         self._owns_browser_client = browser_client is None
         settings = config or {}
+        # None disables the direct lane and goes straight to the browser lanes.
+        self._impersonate = settings.get("impersonate", impersonate)
         self._flaresolverr_url = (
             flaresolverr_url
             or settings.get("flaresolverr_url")
@@ -87,8 +92,10 @@ class DellUKConnector(BaseConnector):
                 return path
             return f"{base}/{path}"
 
+        # Dell's keyword search is path-based; "?text=" on the laptops listing
+        # is ignored and returns the same default products for every query.
         if query.strip():
-            return f"{self.DEFAULT_LISTING_URL}?text={quote_plus(query)}"
+            return f"{self.BASE_URL}/search/{quote(query.strip(), safe='')}"
         return self.DEFAULT_LISTING_URL
 
     async def search(
@@ -96,6 +103,19 @@ class DellUKConnector(BaseConnector):
     ) -> list[NormalizedListing]:
         filters = filters or {}
         url = self._listing_url(query, filters)
+
+        html: str | None = None
+        if self._impersonate:
+            try:
+                html = await fetch_impersonated(
+                    url, connector_id=self.connector_id, impersonate=self._impersonate
+                )
+            except ConnectorDegradedError as exc:
+                if exc.status is not ConnectorStatus.bot_blocked:
+                    raise
+                logger.info("Dell UK challenged the direct request; trying browser lane")
+            if html is not None:
+                return self._listings_or_degraded(html, query, url)
 
         try:
             if self._flaresolverr_url:
@@ -120,6 +140,9 @@ class DellUKConnector(BaseConnector):
                 detail={"error": str(exc), "url": url},
             ) from exc
 
+        return self._listings_or_degraded(html, query, url)
+
+    def _listings_or_degraded(self, html: str, query: str, url: str) -> list[NormalizedListing]:
         if self._is_access_denied_page(html):
             raise ConnectorDegradedError(
                 status=ConnectorStatus.bot_blocked,

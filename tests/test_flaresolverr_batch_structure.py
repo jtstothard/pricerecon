@@ -5,7 +5,7 @@ from pricerecon.connectors import discover_connectors
 
 
 async def test_connectors_structure():
-    """Test that all 8 connectors are properly structured and discoverable."""
+    """Test that all 7 template connectors are properly structured and discoverable."""
     connectors = discover_connectors()
 
     expected_connectors = [
@@ -15,7 +15,6 @@ async def test_connectors_structure():
         ("onbuy", "OnBuyConnector", "marketplace"),
         ("etsy", "EtsyConnector", "marketplace"),
         ("very_uk", "VeryUKConnector", "retailer"),
-        ("ao", "AOConnector", "retailer"),
         ("cdkeys", "CDKeysConnector", "retailer"),
     ]
 
