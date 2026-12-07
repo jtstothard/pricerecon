@@ -1,14 +1,30 @@
 name: overclockers
 source_type: retailer
 base_url: https://www.overclockers.co.uk
-search_url: https://www.overclockers.co.uk/search/?query={query}
-use_flare_solverr: true
+# The site's search form submits GET /search?q=...; /search/?query= ignores the
+# query and returns "All products" (Byparr probe, 2026-11-24).
+search_url: https://www.overclockers.co.uk/search?q={query}
+# Cloudflare fronts the site but passes a browser TLS fingerprint straight
+# through: HTTP 200 with 40 result tiles in about a second from the production
+# container (2026-11-27), versus 2-3 minutes per page through Byparr.
+impersonate: chrome124
 selectors:
-  card: article, .product, .product-card, .search-result
-  title: a[href] h3, a[href] .title, h3, .product-title
-  price: .price, .product-price, [data-testid="price"]
-  url: a[href]
-  stock: .stock, .availability, .product-stock, [data-testid="stock"]
+  card: div.product-tile
+  title: .product-tile-product-name a[href]
+  # A discounted tile shows the struck-through list price first; the current
+  # price is the one under .sales. Don't use the tile's tracking-JSON "price":
+  # it is ex-VAT (774.99 for a £929.99 card).
+  price: .price .sales .js-unit-price
+  url: .product-tile-product-name a[href]
+  stock: .product-availability-message
   image: img
-  id: a[href]
+  # No id selector: the href's last segment ("GRA-GIG-08796.html") is stable
+  # for every tile, while the add-to-basket button carrying data-pid is not.
+  stock_in:
+    - in stock
+    - built to order
+  stock_out:
+    - out of stock
+    - pre order
+    - pre-order
 category: gpu

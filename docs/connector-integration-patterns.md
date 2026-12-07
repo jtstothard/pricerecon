@@ -1,12 +1,65 @@
 # Connector Integration Patterns
 
-This guide documents three integration patterns for connector implementations:
+This guide documents four integration patterns for connector implementations:
 
-1. **FlareSolverr bypass** — for anti-bot protected sources (Cloudflare/DataDome/Akamai)
-2. **Camofox/browser-assisted** — for SPA/JS-rendered sources requiring full browser
-3. **Auth fields** — for sources requiring credentials (username/password, membership ID, session cookies)
+1. **Browser-fingerprint direct HTTP** — try first for Cloudflare/Akamai sources that serve server-rendered HTML
+2. **FlareSolverr bypass** — for anti-bot protected sources (Cloudflare/DataDome/Akamai) that challenge fingerprinted requests too
+3. **Camofox/browser-assisted** — for SPA/JS-rendered sources requiring full browser
+4. **Auth fields** — for sources requiring credentials (username/password, membership ID, session cookies)
 
 These patterns build on the [Connector Development Guide](connector-development.md).
+
+---
+
+## Browser-Fingerprint Direct HTTP Pattern
+
+Many Cloudflare and Akamai rules only check the client's TLS and HTTP/2
+fingerprint. A plain `httpx` request gets a 403 challenge or Access Denied
+page; the same request sent through `curl_cffi` with a browser fingerprint
+gets the real HTML in about a second. A FlareSolverr/Byparr round-trip on the
+same sites takes two to three minutes, and Byparr handles one request at a
+time for every service that shares it.
+
+Probe this lane before reaching for a solver or a browser:
+
+```python
+from curl_cffi import requests
+
+response = requests.get(url, impersonate="chrome124", timeout=30)
+print(response.status_code, "Just a moment" in response.text)
+```
+
+Run the probe from the production container
+(`docker exec -i pricerecon python -`), because WAF decisions depend on the
+egress IP as well as the fingerprint.
+
+**Template connectors** opt in with one key; it takes precedence over
+`use_flare_solverr`:
+
+```yaml
+impersonate: chrome124
+```
+
+**Python connectors** call the shared helper, which returns the HTML or raises
+`ConnectorDegradedError` (`bot_blocked` with the matched challenge marker,
+`timeout`, or `unknown_error` with the HTTP status):
+
+```python
+from pricerecon.connectors.impersonated_http import fetch_impersonated
+
+html = await fetch_impersonated(url, connector_id=self.connector_id)
+```
+
+A connector that keeps a slower lane as fallback should fall back only on
+`bot_blocked`, so timeouts and HTTP errors stay visible (see `dell_uk.py`).
+
+Examples: `overclockers` (template), `dell_uk` (Python, with FlareSolverr and
+Playwright fallback), `ao` (Python, FlareSolverr fallback for a path Cloudflare
+still challenges), `amazon_uk` (its own session).
+
+Before building any HTML route, also check whether the site's own search box
+calls a third-party search API (Salesfire, Algolia, Klevu, Bloomreach). Box's
+does, and that API is open where the site itself is challenged (`box.py`).
 
 ---
 

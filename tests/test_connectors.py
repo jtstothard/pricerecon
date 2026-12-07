@@ -11,7 +11,6 @@ from httpx import Request, Response
 from pricerecon.connectors.fb_marketplace import FacebookMarketplaceConnector
 from pricerecon.connectors.flaresolverr import FlareSolverrClient
 from pricerecon.connectors.html import SelectorConfig, parse_listings_from_html
-from pricerecon.connectors.overclockers import OverclockersConnector
 from returns.result import Failure
 
 from pricerecon.connectors.rss import (
@@ -1154,20 +1153,6 @@ async def test_aliexpress_connector_continues_when_affiliate_lane_fails(
 
 
 @pytest.mark.asyncio
-async def test_overclockers_fails_fast_with_truthful_bot_blocked_status() -> None:
-    connector = OverclockersConnector()
-    with pytest.raises(ConnectorDegradedError) as exc_info:
-        await connector.search("RTX 5070")
-    err = exc_info.value
-    assert err.status == ConnectorStatus.bot_blocked
-    assert err.connector_id == "overclockers"
-    detail = cast(dict[str, Any], err.detail)
-    assert detail["url"] == "https://www.overclockers.co.uk"
-    assert "WAF" in err.message
-    await connector.cleanup()
-
-
-@pytest.mark.asyncio
 async def test_dell_uk_connector_parses_visible_listing_cards_and_registers_entry_point(
     monkeypatch: Any,
 ) -> None:
@@ -1213,7 +1198,7 @@ async def test_dell_uk_connector_parses_visible_listing_cards_and_registers_entr
         async def close(self) -> Any:
             return None
 
-    connector = DellUKConnector(browser_client=cast(Any, DummyBrowserClient()))
+    connector = DellUKConnector(browser_client=cast(Any, DummyBrowserClient()), impersonate=None)
     listings = await connector.search(
         "laptops", {"listing_url": "https://www.dell.com/en-uk/search/laptops"}
     )
