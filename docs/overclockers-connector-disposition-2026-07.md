@@ -30,3 +30,16 @@ A future recovery would need an approved browser/anti-bot route that can complet
 - preserves no-op lifecycle behavior.
 
 The existing template remains enabled because it has no `disabled: true` flag, but the runtime connector remains intentionally degraded. Enabling a template would not recover a search route that is still returning a challenge response.
+
+## Update — 2026-11-27: recovered
+
+Recovered without a solver. A `curl_cffi` request with a Chrome TLS fingerprint
+(`impersonate="chrome124"`) gets HTTP 200 and the full search page from the
+production container in under a second; Cloudflare no longer challenges it.
+The template moved to the search form's `/search?q={query}` (the old
+`/search/?query=` ignores the query), `div.product-tile` cards, and the
+`.price .sales .js-unit-price` current price. The tile's
+`data-tracking-product-tile` JSON `price` is ex-VAT, so it is not used.
+
+The fail-fast `bot_blocked` class was removed. Evidence and tests:
+`docs/CONNECTOR_STATUS.md`, `tests/test_overclockers.py`.
