@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from contextlib import closing
 from decimal import Decimal
 from typing import AsyncGenerator, Generator
 
@@ -236,9 +237,24 @@ async def test_delete_watch(client: AsyncClient) -> None:
     create_resp = await client.post("/api/watches", json=watch_data)
     watch_id = create_resp.json()["id"]
 
+    with closing(sqlite3.connect(DB_PATH)) as db, db:
+        db.execute(
+            "INSERT INTO events (watch_id,event_type,severity,event_json) VALUES (?, 'test', 'info', '{}')",
+            (watch_id,),
+        )
+
+        db.execute(
+            "INSERT INTO notifications (event_id,channel,status) VALUES (last_insert_rowid(),'test','sent')"
+        )
+
     # Delete it
     response = await client.delete(f"/api/watches/{watch_id}")
     assert response.status_code == 204
+
+    with closing(sqlite3.connect(DB_PATH)) as db:
+        count = db.execute("SELECT COUNT(*) FROM events WHERE watch_id=?", (watch_id,))
+        assert count.fetchone() == (0,)
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
     # Verify it's gone
     get_resp = await client.get(f"/api/watches/{watch_id}")

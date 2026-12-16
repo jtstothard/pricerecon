@@ -84,6 +84,7 @@ class WatchListResponse(BaseModel):
 def get_db() -> sqlite3.Connection:
     """Get database connection."""
     conn = sqlite3.connect(DB_PATH)
+    conn.execute("PRAGMA foreign_keys = ON")
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -314,9 +315,21 @@ async def delete_watch(watch_id: int) -> None:
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Watch {watch_id} not found"
         )
 
-    cursor.execute("DELETE FROM watches WHERE id = ?", (watch_id,))
-    conn.commit()
-    conn.close()
+    try:
+        with conn:
+            cursor.execute(
+                "DELETE FROM notifications WHERE event_id IN "
+                "(SELECT id FROM events WHERE watch_id = ?)",
+                (watch_id,),
+            )
+            cursor.execute("DELETE FROM watches WHERE id = ?", (watch_id,))
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This watch still has dependent records.",
+        ) from exc
+    finally:
+        conn.close()
 
     try:
         from pricerecon.core.scheduler import get_scheduler
