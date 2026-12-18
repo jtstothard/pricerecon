@@ -1,87 +1,99 @@
-"""Ebuyer connector regression tests.
+"""Ebuyer connector: search results from the Frasers storefront's RSC payload."""
 
-Captures and validates the fix for /search?q= endpoint retirement
-(replaced by /searchresults?descriptionfilter=).
-
-Fix scope:
-- Update search_url from /search?q= to /searchresults?descriptionfilter=
-- Re-enable connector (remove disabled/disabled_reason)
-- Add productImpressions JSON parsing to TemplateConnector
-
-TDD sequence:
-1. RED: verify current implementation fails against fixtures
-2. GREEN: minimal fix applied
-3. Verify full test suite
-"""
-
-import json
+from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
-from pricerecon.connectors.html import SelectorConfig, parse_listings_from_html
-from pricerecon.connectors.template_connector import TemplateConnector
-from pricerecon.models import SourceType
+import pricerecon.connectors.ebuyer as ebuyer_module
+from pricerecon.connectors import discover_connectors
+from pricerecon.connectors.ebuyer import EbuyerConnector, extract_products
+from pricerecon.connectors.status import ConnectorDegradedError, ConnectorStatus
+from pricerecon.models import SourceType, StockState
+
+FIXTURES = Path(__file__).parent / "fixtures" / "ebuyer"
+SEARCH_FIXTURE = FIXTURES / "search_rtx_5070.html"
+NO_RESULTS_FIXTURE = FIXTURES / "search_no_results.html"
+EXPECTED_URL = "https://www.ebuyer.com/search?q=RTX%205070"
 
 
-@pytest.fixture(scope="module")
-def ebuyer_searchresults_html() -> str:
-    """Return the captured searchresults page HTML for RTX 3080."""
-    path = "tests/fixtures/ebuyer/searchresults-description-0.html"
-    with open(path) as f:
-        return f.read()
+@pytest.fixture
+def served(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Serve a fixture from the fingerprinted lane and record the calls."""
+    calls: list[tuple[str, str]] = []
+    body = SEARCH_FIXTURE.read_text(encoding="utf-8")
+
+    async def fetch(url: str, *, connector_id: str, impersonate: str, timeout: float = 30.0) -> str:
+        calls.append((url, impersonate))
+        return body
+
+    monkeypatch.setattr(ebuyer_module, "fetch_impersonated", fetch)
+    return calls
 
 
-@pytest.fixture(scope="module")
-def ebuyer_byparr_metadata() -> dict:
-    """Return the metadata from the retired /search?q= endpoint."""
-    path = "tests/fixtures/ebuyer/byparr-metadata.json"
-    with open(path) as f:
-        return json.load(f)
+def test_registry_resolves_the_dedicated_connector() -> None:
+    assert discover_connectors()["ebuyer"] is EbuyerConnector
 
 
-def test_retired_search_endpoint_returns_not_found(ebuyer_byparr_metadata: dict) -> None:
-    """The old /search?q= endpoint returns the site's Not Found page."""
-    # The capture metadata confirms HTTP 200 but a 346KB 404-like page
-    assert ebuyer_byparr_metadata["status"] == 200
-    assert ebuyer_byparr_metadata["message"] == "Challenge not detected!"
-    assert ebuyer_byparr_metadata["html_length"] == 346866
-    # Note: a real 404 page is returned despite HTTP 200
-
-
-def test_current_ebuyer_selectors_fail_on_searchresults_page(
-    ebuyer_searchresults_html: str,
+@pytest.mark.asyncio
+async def test_search_uses_the_new_url_and_fingerprinted_lane(
+    served: list[tuple[str, str]],
 ) -> None:
-    """Current selectors do not extract listings from the new endpoint."""
-    template = TemplateConnector._load_yaml("ebuyer")
-    selectors = SelectorConfig(**template["selectors"])
-    listings = parse_listings_from_html(
-        ebuyer_searchresults_html,
-        base_url="https://www.ebuyer.com",
-        source="ebuyer",
-        source_type=SourceType.RETAILER,
-        selector=selectors,
-        category="gpu",
+    listings = await EbuyerConnector().search("RTX 5070")
+
+    assert served == [(EXPECTED_URL, "chrome124")]
+    assert len(listings) == 4
+
+
+def test_parse_takes_the_current_price_and_builds_product_urls() -> None:
+    listings = EbuyerConnector(category="gpu").parse(
+        SEARCH_FIXTURE.read_text(encoding="utf-8"), EXPECTED_URL
     )
-    # RED: current selectors find 0 listings due to empty product-line-card elements
-    assert len(listings) == 0, f"Expected 0 listings with current selectors, got {len(listings)}"
+    by_id = {listing.source_listing_id: listing for listing in listings}
+
+    discounted = by_id["71748303"]
+    assert discounted.title_raw == (
+        "GeForce RTX 5070 Infinity 3 OC 12GB GDDR7 Graphics Card Triple Fan DLSS 4 PCIe 5.0 HDMI"
+    )
+    # The card shows £929.99 as current, with the £999.99 was-price struck through.
+    assert discounted.price == Decimal("929.99")
+    assert discounted.url == (
+        "https://www.ebuyer.com/palit-geforce-rtx-5070-infinity-3-oc-12gb-gddr7-graphics-card"
+        "-triple-fan-dlss-4-pcie-50-hdmi-717483#colcode=71748303"
+    )
+    assert discounted.currency == "GBP"
+    assert discounted.source == "ebuyer"
+    assert discounted.source_type is SourceType.RETAILER
+    assert discounted.stock_state is StockState.IN_STOCK
+    assert discounted.in_stock is True
+    assert discounted.image_url and discounted.image_url.startswith("https://cdn.media.amplience")
+    assert discounted.category == "gpu"
+
+    # Not discounted: discountedPrice equals price.
+    assert by_id["71573603"].price == Decimal("2599.99")
+    assert by_id["75376903"].price == Decimal("3239")
 
 
-def test_ebuyer_json_parser_extracts_listings(
-    ebuyer_searchresults_html: str,
-) -> None:
-    """Ebuyer parser extracts listings from productImpressions JSON."""
-    from pricerecon.connectors.ebuyer import EbuyerConnector
+def test_no_results_page_is_an_empty_result_not_an_error() -> None:
+    html = NO_RESULTS_FIXTURE.read_text(encoding="utf-8")
 
-    connector = EbuyerConnector(base_url="https://www.ebuyer.com")
-    listings = connector._parse_ebuyer_json(ebuyer_searchresults_html)
+    assert extract_products(html) == []
+    assert EbuyerConnector().parse(html, EXPECTED_URL) == []
 
-    # GREEN: verify listings can be extracted from productImpressions JSON
-    assert len(listings) > 0, f"Expected listings from productImpressions, got {len(listings)}"
 
-    # Verify first listing structure
-    first = listings[0]
-    assert first.title_raw
-    assert first.price is not None
-    assert first.url.startswith("https://www.ebuyer.com/")
-    assert "RTX" in first.title_raw or "3080" in first.title_raw.lower()
-    assert first.currency == "GBP"
+def test_page_without_results_block_is_a_parse_error() -> None:
+    html = "<html><body><div class='_0BDY2G_productGrid'></div></body></html>"
+
+    with pytest.raises(ConnectorDegradedError) as excinfo:
+        EbuyerConnector().parse(html, EXPECTED_URL)
+
+    assert excinfo.value.status is ConnectorStatus.parse_error
+
+
+def test_malformed_products_are_skipped() -> None:
+    # The payload is a JSON string inside the push call, so its quotes are escaped.
+    html = SEARCH_FIXTURE.read_text(encoding="utf-8").replace(r"\"name\":", r"\"nom\":", 1)
+
+    listings = EbuyerConnector().parse(html, EXPECTED_URL)
+
+    assert len(listings) == 3

@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 import os
-import json
-import re
 from dataclasses import dataclass
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus
@@ -152,96 +149,18 @@ class TemplateConnector(BaseConnector):
                 detail={"reason": reason, "base_url": self.template.base_url},
             )
         html = await self._fetch_html(self._format_search_url(query))
-        # Ebuyer: parse client-side productImpressions JSON data
-        if self.connector_id == "ebuyer":
-            listings = self._parse_ebuyer_json(html)
-        else:
-            listings = parse_listings_from_html(
-                html,
-                base_url=self.template.base_url,
-                source=self.connector_id,
-                source_type=self.template.source_type,
-                selector=self.template.selectors,
-                category=self.template.category,
-            )
+        listings = parse_listings_from_html(
+            html,
+            base_url=self.template.base_url,
+            source=self.connector_id,
+            source_type=self.template.source_type,
+            selector=self.template.selectors,
+            category=self.template.category,
+        )
         browser_result = getattr(self, "_last_external_browser_result", None)
         return (
             self.annotate_browser_result(listings, browser_result) if browser_result else listings
         )
-
-    def _parse_ebuyer_json(self, html: str) -> list[NormalizedListing]:
-        """Parse Ebuyer's client-side productImpressions search data.
-
-        Ebuyer renders product cards with empty placeholder elements, but emits
-        product impressions JSON and card attributes in the initial HTML. Use
-        the JSON fields and join each impression to the card's real product URL.
-        """
-        match = re.search(r"var ecommerceData = ({.*?});", html, re.DOTALL)
-        if not match:
-            return []
-        try:
-            impressions = json.loads(match.group(1)).get("ecommerce", {}).get("impressions", [])
-        except json.JSONDecodeError:
-            return []
-
-        product_urls: dict[str, str] = {}
-        product_images: dict[str, str] = {}
-        for tag_match in re.finditer(
-            r'<li\b[^>]*\bli-productid="([^"]+)"[^>]*>', html, re.IGNORECASE
-        ):
-            tag = tag_match.group(0)
-            product_code = tag_match.group(1)
-            url_match = re.search(r'\bli-url="([^"]+)"', tag, re.IGNORECASE)
-            image_match = re.search(r'\bli-imageurl="([^"]+)"', tag, re.IGNORECASE)
-            if url_match:
-                product_urls[product_code] = url_match.group(1)
-            if image_match:
-                product_images[product_code] = image_match.group(1)
-
-        listings: list[NormalizedListing] = []
-        for item in impressions:
-            name = str(item.get("name", "")).strip()
-            product_id = str(item.get("id", "")).strip()
-            product_code = str(item.get("dimension5", "")).strip()
-            try:
-                price = Decimal(str(item.get("price", "")).replace(",", ""))
-            except (ArithmeticError, ValueError):
-                continue
-            if not name or not product_id:
-                continue
-            relative_url = product_urls.get(product_code)
-            if not relative_url:
-                continue
-            listings.append(
-                NormalizedListing(
-                    source=self.connector_id,
-                    source_type=self.template.source_type,
-                    source_listing_id=product_id,
-                    title_raw=name,
-                    price=price,
-                    currency="GBP",
-                    url=f"{self.template.base_url}{relative_url}",
-                    product_normalized=None,
-                    variant_normalized=None,
-                    condition=None,
-                    condition_raw=None,
-                    shipping_cost=None,
-                    total_landed_cost=None,
-                    seller_or_store=None,
-                    seller_feedback_score=None,
-                    seller_feedback_pct=None,
-                    location=None,
-                    in_stock=None,
-                    stock_state=None,
-                    image_url=product_images.get(product_code),
-                    exact_variant_confirmed=None,
-                    variant_match_confidence=None,
-                    mismatch_flags=None,
-                    risk_flags=None,
-                    category=self.template.category,
-                )
-            )
-        return listings
 
     async def cleanup(self) -> None:
         await self._client.aclose()
