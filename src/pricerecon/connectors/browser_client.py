@@ -22,6 +22,51 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
+
+# ---------------------------------------------------------------------------
+# Global browser concurrency guard
+# ---------------------------------------------------------------------------
+# Camofox (and other browser backends) are memory/CPU-bounded and saturate
+# quickly when several watches fire concurrently. This process-wide semaphore
+# caps the number of browser sessions that may hold an open tab at once.
+# The limit and the queue wait budget are configurable via environment
+# variables so deployments can tune without code changes.
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
+
+
+BROWSER_CONCURRENCY_LIMIT = _env_int("PRICERECON_BROWSER_CONCURRENCY", 1)
+BROWSER_CONCURRENCY_WAIT_S = _env_int("PRICERECON_BROWSER_CONCURRENCY_WAIT_S", 60)
+
+_global_browser_semaphore: asyncio.Semaphore | None = None
+
+
+def get_browser_semaphore() -> asyncio.Semaphore:
+    """Return the lazy, process-wide browser concurrency semaphore.
+
+    Instantiated on first use so it binds to the running event loop.
+    """
+    global _global_browser_semaphore
+    if _global_browser_semaphore is None:
+        _global_browser_semaphore = asyncio.Semaphore(BROWSER_CONCURRENCY_LIMIT)
+    return _global_browser_semaphore
+
+
+class BrowserConcurrencyUnavailable(TimeoutError):
+    """Raised when a browser call could not acquire a concurrency slot in time.
+
+    Connectors should treat this as graceful degradation (skip this source for
+    this run) rather than a hard failure.
+    """
+
+
 try:
     from browserforge.fingerprints import FingerprintGenerator  # type: ignore
 except Exception:  # pragma: no cover - optional dependency
@@ -487,7 +532,29 @@ def resolve_browser_backends(
     selection = connector.get("browser_backend", connector.get("browser_selection"))
     if selection is None:
         selection = runtime_config.get("browser_default", runtime_config.get("browser_selection"))
-    return registry.select(selection) if selection is not None else []
+    selected = registry.select(selection) if selection is not None else []
+    # A connector may select a stable, isolated Camofox user/profile without
+    # adding a separate backend definition. This is intentionally resolved at
+    # runtime: per-watch state must not leak through the shared backend's
+    # configured default userId. Explicit per-source values win.
+    connector_user_id = connector.get("camofox_user_id")
+    connector_session_key = connector.get("camofox_session_key")
+    # Resolve the bearer secret from the process environment, never tracked YAML.
+    resolved = []
+    for backend in selected:
+        if backend.type == "camofox":
+            options = dict(backend.options)
+            if connector_user_id is not None:
+                options["user_id"] = str(connector_user_id)
+            if connector_session_key is not None:
+                options["session_key"] = str(connector_session_key)
+            if not (options.get("api_key") or options.get("access_key")):
+                token = os.environ.get("CAMOFOX_API_KEY", "").strip()
+                if token:
+                    options["api_key"] = token
+            backend = BrowserBackendConfig(backend.name, backend.type, backend.endpoint, options)
+        resolved.append(backend)
+    return resolved
 
 
 # ---------------------------------------------------------------------------
@@ -504,16 +571,28 @@ class _RemoteCamofoxPage:
         self, url: str, *, wait_until: str | None = None, timeout: int | None = None
     ) -> None:
         if self._tab_id is None:
-            payload = {
-                "userId": self._context.user_id,
-                "sessionKey": self._context.session_key,
-                "listItemId": self._context.session_key,
-                "url": url,
-            }
-            data = await self._context._post("/tabs", payload, timeout=timeout)
-            self._tab_id = str(data.get("tabId") or data.get("id") or "").strip() or None
-            if self._tab_id is None:
-                raise RuntimeError(f"Camofox did not return a tab id: {data}")
+            sem = get_browser_semaphore()
+            try:
+                await asyncio.wait_for(sem.acquire(), timeout=BROWSER_CONCURRENCY_WAIT_S)
+            except (TimeoutError, asyncio.TimeoutError) as exc:
+                raise BrowserConcurrencyUnavailable(
+                    "browser concurrency limit reached, skipping this tab "
+                    f"(limit={BROWSER_CONCURRENCY_LIMIT}, "
+                    f"wait={BROWSER_CONCURRENCY_WAIT_S}s)"
+                ) from exc
+            try:
+                payload = {
+                    "userId": self._context.user_id,
+                    "sessionKey": self._context.session_key,
+                    "listItemId": self._context.session_key,
+                    "url": url,
+                }
+                data = await self._context._post("/tabs", payload, timeout=timeout)
+                self._tab_id = str(data.get("tabId") or data.get("id") or "").strip() or None
+                if self._tab_id is None:
+                    raise RuntimeError(f"Camofox did not return a tab id: {data}")
+            finally:
+                sem.release()
         else:
             await self._context._post(
                 f"/tabs/{self._tab_id}/navigate",

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import asyncio
 import os
+import re
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote_plus
@@ -175,6 +176,46 @@ class FacebookMarketplaceConnector(BaseConnector):
         ]
         return self._cards_to_listings(cards)
 
+    # Regex patterns for the Camofox accessibility-tree snapshot.  Each
+    # listing card is a YAML-like block:
+    #   - link "Title, £Price, Location, listing 12345" [e42]:
+    #       - /url: /marketplace/item/12345/?ref=search...
+    #       - img "Title in Location"
+    #       - text: £Price
+    _SNAPSHOT_LINK_RE = re.compile(
+        r'-\s+link\s+"(.+?)"\s*\[e\d+\]:\s*\n'
+        r"\s+-\s+/url:\s+(?:https?://www\.facebook\.com)?(/marketplace/item/\d+)",
+        re.MULTILINE,
+    )
+    _SNAPSHOT_PRICE_RE = re.compile(r"£\s*([\d,]+(?:\.\d{2})?)")
+
+    def _parse_camofox_snapshot(self, snapshot: str) -> list[NormalizedListing]:
+        """Parse a Camofox accessibility-tree text snapshot into listings.
+
+        Camofox returns an a11y text tree, not HTML.  Each Marketplace listing
+        is a ``link`` node whose accessible name follows the pattern::
+
+            Title, £Price, Location, listing <id>
+
+        with a child ``/url:`` line containing the canonical item path.
+        We extract title, URL (including the numeric listing ID), and parse
+        the price from the accessible-name segment.
+        """
+        cards: list[dict[str, str]] = []
+        for match in self._SNAPSHOT_LINK_RE.finditer(snapshot):
+            accessible_name = match.group(1)
+            url = match.group(2)
+            title = accessible_name
+            # The accessible name is "Title, £Price, Location, listing <id>".
+            # Strip the trailing ", listing <id>" segment to get a cleaner title.
+            title = re.sub(r",\s*listing\s+\d+\s*$", "", title).strip()
+            price_text = ""
+            price_match = self._SNAPSHOT_PRICE_RE.search(accessible_name)
+            if price_match:
+                price_text = f"£{price_match.group(1)}"
+            cards.append({"title": title, "url": url, "text": price_text})
+        return self._cards_to_listings(cards)
+
     def _cards_to_listings(self, cards: list[dict[str, str]]) -> list[NormalizedListing]:
         """Normalize cards shared by local and external-browser acquisitions."""
         listings: list[NormalizedListing] = []
@@ -228,9 +269,18 @@ class FacebookMarketplaceConnector(BaseConnector):
                 connector_id=self.connector_id,
                 detail={"missing": ["browser_backend"]},
             )
-        if browser_result.degraded or not browser_result.rendered.html:
+        if browser_result.degraded:
             raise as_connector_degraded_error(browser_result, self.connector_id)
-        external_listings = self._parse_external_html(browser_result.rendered.html)
+        rendered = browser_result.rendered
+        # Camofox returns an accessibility-tree text snapshot, not HTML.
+        # Use whichever content channel the backend populated.  Both must be
+        # empty to be a degradation — a non-empty snapshot is valid content.
+        if rendered.html:
+            external_listings = self._parse_external_html(rendered.html)
+        elif rendered.snapshot:
+            external_listings = self._parse_camofox_snapshot(rendered.snapshot)
+        else:
+            raise as_connector_degraded_error(browser_result, self.connector_id)
         if not external_listings:
             raise ConnectorDegradedError(
                 status=ConnectorStatus.parse_error,
