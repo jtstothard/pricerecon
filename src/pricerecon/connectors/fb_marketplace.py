@@ -35,6 +35,9 @@ class FacebookMarketplaceConnector(BaseConnector):
         max_listings_per_hour: int = 150,
     ) -> None:
         self.location = location or os.getenv("FB_MARKETPLACE_LOCATION")
+        # Coordinates passed in (per-watch sources[].config or connector config)
+        # rather than inherited from the FB_MARKETPLACE_* environment defaults.
+        self._explicit_coordinates = latitude is not None or longitude is not None
         lat_env = os.getenv("FB_MARKETPLACE_LAT")
         lon_env = os.getenv("FB_MARKETPLACE_LON")
         self.latitude = latitude if latitude is not None else (float(lat_env) if lat_env else None)
@@ -189,31 +192,45 @@ class FacebookMarketplaceConnector(BaseConnector):
     )
     _SNAPSHOT_PRICE_RE = re.compile(r"£\s*([\d,]+(?:\.\d{2})?)")
 
+    # The link's accessible name is "Title, £Price[, reduced from £Was],
+    # Town[, Region][, United Kingdom][, listing <id>]".
+    _ACCESSIBLE_NAME_RE = re.compile(
+        r"^(?P<title>.*?),\s*£\s*(?P<price>[\d,]+(?:\.\d{2})?)"
+        r"(?:,\s*reduced from £\s*[\d,]+(?:\.\d{2})?)?"
+        r"(?:,\s*(?P<location>.*?))?"
+        r"(?:,\s*listing\s+\d+)?\s*$"
+    )
+
+    @classmethod
+    def _split_accessible_name(cls, accessible_name: str) -> tuple[str, str, str | None]:
+        """Split a card's accessible name into (title, price text, location)."""
+        name = re.sub(r",\s*listing\s+\d+\s*$", "", accessible_name).strip()
+        match = cls._ACCESSIBLE_NAME_RE.match(name)
+        if match is None:
+            price_match = cls._SNAPSHOT_PRICE_RE.search(name)
+            return name, f"£{price_match.group(1)}" if price_match else "", None
+        location = (match.group("location") or "").strip()
+        location = re.sub(r",?\s*United Kingdom$", "", location).strip(" ,")
+        return match.group("title").strip(), f"£{match.group('price')}", location or None
+
     def _parse_camofox_snapshot(self, snapshot: str) -> list[NormalizedListing]:
         """Parse a Camofox accessibility-tree text snapshot into listings.
 
-        Camofox returns an a11y text tree, not HTML.  Each Marketplace listing
-        is a ``link`` node whose accessible name follows the pattern::
-
-            Title, £Price, Location, listing <id>
-
-        with a child ``/url:`` line containing the canonical item path.
-        We extract title, URL (including the numeric listing ID), and parse
-        the price from the accessible-name segment.
+        Camofox returns an a11y text tree, not HTML. Each Marketplace listing is
+        a ``link`` node whose accessible name carries the title, price and the
+        seller's town, with a child ``/url:`` line holding the item path.
         """
         cards: list[dict[str, str]] = []
         for match in self._SNAPSHOT_LINK_RE.finditer(snapshot):
-            accessible_name = match.group(1)
-            url = match.group(2)
-            title = accessible_name
-            # The accessible name is "Title, £Price, Location, listing <id>".
-            # Strip the trailing ", listing <id>" segment to get a cleaner title.
-            title = re.sub(r",\s*listing\s+\d+\s*$", "", title).strip()
-            price_text = ""
-            price_match = self._SNAPSHOT_PRICE_RE.search(accessible_name)
-            if price_match:
-                price_text = f"£{price_match.group(1)}"
-            cards.append({"title": title, "url": url, "text": price_text})
+            title, price_text, location = self._split_accessible_name(match.group(1))
+            card = {
+                "title": title,
+                "url": f"https://www.facebook.com{match.group(2)}",
+                "text": price_text,
+            }
+            if location:
+                card["location"] = location
+            cards.append(card)
         return self._cards_to_listings(cards)
 
     def _cards_to_listings(self, cards: list[dict[str, str]]) -> list[NormalizedListing]:
@@ -236,7 +253,7 @@ class FacebookMarketplaceConnector(BaseConnector):
                     url=card.get("url") or "",
                     timestamp_seen=datetime.now(timezone.utc),
                     seller_or_store=None,
-                    location=self.location,
+                    location=card.get("location") or self.location,
                     product_normalized=None,
                     variant_normalized=None,
                     condition=None,
@@ -257,9 +274,35 @@ class FacebookMarketplaceConnector(BaseConnector):
             )
         return listings
 
+    def _reject_ignored_coordinates(self) -> None:
+        """Fail loudly when per-watch coordinates would be silently ignored.
+
+        A logged-in Marketplace session searches around the profile's saved
+        location: Facebook ignores the URL's latitude/longitude/radius and the
+        /marketplace/<city>/ slug (verified live 2026-12-18, #217). Searching an
+        other area needs a Camofox profile whose saved location is that area,
+        selected per source with ``camofox_user_id``.
+        """
+        adapter = getattr(self, "_external_browser", None)
+        if not self._explicit_coordinates or adapter is None:
+            return
+        if not adapter.has_authenticated_camofox_profile():
+            return
+        raise ConnectorDegradedError(
+            status=ConnectorStatus.unknown_error,
+            message=(
+                "Facebook Marketplace searches around the logged-in profile's saved "
+                "location and ignores per-watch latitude/longitude. Select an area "
+                "profile with sources[].config.camofox_user_id instead."
+            ),
+            connector_id=self.connector_id,
+            detail={"reason": "coordinates_ignored_by_profile"},
+        )
+
     async def search(
         self, query: str, filters: dict[str, Any] | None = None
     ) -> list[NormalizedListing]:
+        self._reject_ignored_coordinates()
         external_url = self._search_url(query, filters)
         browser_result = await self.navigate_external_browser(external_url)
         if browser_result is None:
