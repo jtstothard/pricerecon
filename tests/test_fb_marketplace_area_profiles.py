@@ -7,7 +7,7 @@ second area therefore needs its own Camofox profile, selected per source with
 """
 
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -42,8 +42,11 @@ SNAPSHOT = """\
 
 
 def _build(source_config: dict[str, Any]) -> FacebookMarketplaceConnector:
-    connector = validate_and_create_connector(
-        FacebookMarketplaceConnector, "facebook_marketplace", dict(source_config)
+    connector = cast(
+        FacebookMarketplaceConnector,
+        validate_and_create_connector(
+            FacebookMarketplaceConnector, "facebook_marketplace", dict(source_config)
+        ),
     )
     connector.configure_external_browser(
         RUNTIME_CONFIG, {"browser_backend": "facebook_camofox", **source_config}
