@@ -15,7 +15,15 @@ __all__ = ["BaseConnector", "discover_connectors", "get_enabled_connectors"]
 # registered under its canonical id.  Keep the alias in one place so database
 # migrations and runtime callers agree on the identifier that the registry
 # exposes.
-CONNECTOR_ID_ALIASES = {"john_lewis": "johnlewis"}
+CONNECTOR_ID_ALIASES = {
+    "john_lewis": "johnlewis",
+    "reddit_bapcsalesuk": "reddit_buildapcsalesuk",
+}
+
+# Connectors removed from the registry for good (Aria closed, #65). Startup
+# drops persisted sources, health rows and watch references to them, so a
+# retired id can't keep failing checks or showing up as an enabled source.
+RETIRED_CONNECTOR_IDS = frozenset({"aria"})
 
 
 def canonical_connector_id(connector_id: str) -> str:
