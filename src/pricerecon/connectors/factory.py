@@ -5,11 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-# These fields describe whether a source participates in a watch, rather than
-# how its connector should be constructed.  They can be present in persisted
-# source/config-file records and must not leak into arbitrary connector
-# constructors (which intentionally have connector-specific signatures).
-OPERATIONAL_CONNECTOR_CONFIG_KEYS = frozenset({"enabled"})
+# These fields describe a source (whether it participates in a watch, and its
+# display name) rather than how its connector should be constructed.  They are
+# present in persisted source records, and a watch's ``sources[].config`` is
+# often copied from ``/api/sources`` with ``name`` included, so they must not
+# leak into connector constructors (which have connector-specific signatures
+# and reject unknown keywords; #217).
+OPERATIONAL_CONNECTOR_CONFIG_KEYS = frozenset({"enabled", "name"})
 
 
 @dataclass(slots=True)
