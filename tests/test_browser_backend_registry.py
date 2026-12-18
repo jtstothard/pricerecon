@@ -78,3 +78,14 @@ def test_endpoint_userinfo_is_redacted_from_diagnostics() -> None:
 def test_malformed_endpoint_fails_closed(endpoint: str) -> None:
     with pytest.raises(BrowserBackendConfigError, match="valid URL"):
         BrowserBackendRegistry.from_mapping({"x": {"type": "camofox", "endpoint": endpoint}})
+
+
+def test_camofox_source_profile_overrides_shared_backend_defaults() -> None:
+    config = {"browser_backends": BACKENDS, "browser_default": "primary"}
+    selected = resolve_browser_backends(
+        config,
+        {"camofox_user_id": "fb-marketplace-watch-35", "camofox_session_key": "watch-35"},
+    )
+    assert selected[0].options["user_id"] == "fb-marketplace-watch-35"
+    assert selected[0].options["session_key"] == "watch-35"
+    assert selected[0].options["api_key"] == "secret"

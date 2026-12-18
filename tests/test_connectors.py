@@ -291,15 +291,15 @@ def test_reddit_hardwareswapuk_price_parser_uses_visible_gbp_amount() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("connector_cls", "expected_path"),
+    ("connector_cls", "expected_path", "expect_search_rss"),
     [
-        (HotUKDealsConnector, "/rss/new"),
-        (RedditHardwareSwapUKConnector, "/r/hardwareswapuk/new/.rss"),
-        (RedditBuildAPCSalesUKConnector, "/r/buildapcsalesuk/new/.rss"),
+        (HotUKDealsConnector, "/rss/new", False),
+        (RedditHardwareSwapUKConnector, "/r/hardwareswapuk/search.rss", True),
+        (RedditBuildAPCSalesUKConnector, "/r/buildapcsalesuk/search.rss", True),
     ],
 )
 async def test_signal_rss_connectors_use_canonical_feeds_and_filter_locally(
-    connector_cls: Any, expected_path: str
+    connector_cls: Any, expected_path: str, expect_search_rss: bool
 ) -> None:
     feed = """<?xml version='1.0' encoding='UTF-8'?>
 <rss><channel>
@@ -331,9 +331,51 @@ async def test_signal_rss_connectors_use_canonical_feeds_and_filter_locally(
 
     assert captured
     assert expected_path in captured[0]
-    assert "search.rss" not in captured[0]
+    assert ("search.rss" in captured[0]) is expect_search_rss
     assert len(listings) == 1
     assert "RTX 5070" in listings[0].title_raw
+
+
+@pytest.mark.parametrize(
+    ("connector_cls", "subreddit"),
+    [
+        (RedditHardwareSwapUKConnector, "hardwareswapuk"),
+        (RedditBuildAPCSalesUKConnector, "buildapcsalesuk"),
+    ],
+)
+def test_reddit_rss_search_url_includes_encoded_query(connector_cls: Any, subreddit: str) -> None:
+    """The Reddit RSS lane must be a real query search, not a recent-posts feed."""
+    connector = connector_cls()
+    url = connector._render_url(query="RTX 4090 24GB", filters={"limit": 10})
+    assert url.startswith(f"https://www.reddit.com/r/{subreddit}/search.rss?")
+    assert "q=RTX+4090+24GB" in url  # quote_plus encoding (space -> +)
+    assert "restrict_sr=1" in url
+    assert "sort=new" in url
+    assert "limit=10" in url
+    assert "/new/.rss" not in url
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_q"),
+    [
+        ("RTX 4090", "q=RTX+4090"),
+        ("GPU & mining rig", "q=GPU+%26+mining+rig"),
+        ("Strix Halo 128GB", "q=Strix+Halo+128GB"),
+        ("gpu/crypto", "q=gpu%2Fcrypto"),
+    ],
+)
+def test_reddit_rss_search_url_query_encoding(query: str, expected_q: str) -> None:
+    """URL encoding of the RSS search query must round-trip through quote_plus."""
+    connector = RedditHardwareSwapUKConnector()
+    url = connector._render_url(query=query, filters={"limit": 25})
+    assert expected_q in url
+    assert url.endswith("&restrict_sr=1&sort=new&limit=25")
+
+
+def test_reddit_rss_search_url_default_limit_is_25() -> None:
+    connector = RedditHardwareSwapUKConnector()
+    url = connector._render_url(query="RTX 5090", filters={})
+    assert "limit=25" in url
 
 
 @pytest.mark.asyncio

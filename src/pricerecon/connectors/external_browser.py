@@ -22,8 +22,11 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from pricerecon.connectors.browser_client import (
+    BROWSER_CONCURRENCY_WAIT_S,
     BrowserBackendConfig,
+    BrowserConcurrencyUnavailable,
     _validate_playwright_storage_state,
+    get_browser_semaphore,
     resolve_browser_backends,
 )
 from pricerecon.connectors.status import ConnectorDegradedError, ConnectorStatus
@@ -450,6 +453,13 @@ class ExternalBrowserAdapter:
                     degradation=degradation,
                     network_interception_supported=interception,
                 )
+            except BrowserConcurrencyUnavailable as exc:
+                # Global concurrency limit hit — degrade gracefully without
+                # piling up requests on alternate backends.
+                degradation = BrowserDegradation.BACKEND_UNAVAILABLE
+                reason = _safe_error(exc)
+                attempts.append(BrowserAttempt(backend.name, degradation, reason))
+                return ExternalBrowserResult(backend.name, tuple(attempts), degradation=degradation)
             except httpx.TimeoutException as exc:
                 degradation, reason = BrowserDegradation.TIMEOUT, _safe_error(exc)
             except httpx.HTTPStatusError as exc:
@@ -616,42 +626,53 @@ class ExternalBrowserAdapter:
         token = str(opts.get("api_key", opts.get("access_key", ""))).strip()
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         base = backend.endpoint.rstrip("/")
-        async with self._client_factory(timeout=timeout_ms / 1000) as client:
-            opened = await client.post(
-                f"{base}/tabs",
-                json={
-                    "userId": user_id,
-                    "sessionKey": session_key,
-                    "listItemId": session_key,
-                    "url": url,
-                },
-                headers=headers,
-            )
-            opened.raise_for_status()
-            data = opened.json()
-            if not isinstance(data, Mapping):
-                raise ValueError("Camofox tab response was not an object")
-            tab_id = str(data.get("tabId") or data.get("id") or "").strip()
-            if not tab_id:
-                raise ValueError("Camofox did not return a tab id")
-            try:
-                evaluated = await client.post(
-                    f"{base}/tabs/{tab_id}/evaluate",
-                    json={"userId": user_id, "expression": expression},
+        sem = get_browser_semaphore()
+        try:
+            await asyncio.wait_for(sem.acquire(), timeout=BROWSER_CONCURRENCY_WAIT_S)
+        except (TimeoutError, asyncio.TimeoutError) as exc:
+            raise BrowserConcurrencyUnavailable(
+                "browser concurrency limit reached for camofox evaluate "
+                f"(wait={BROWSER_CONCURRENCY_WAIT_S}s)"
+            ) from exc
+        try:
+            async with self._client_factory(timeout=timeout_ms / 1000) as client:
+                opened = await client.post(
+                    f"{base}/tabs",
+                    json={
+                        "userId": user_id,
+                        "sessionKey": session_key,
+                        "listItemId": session_key,
+                        "url": url,
+                    },
                     headers=headers,
                 )
-                evaluated.raise_for_status()
-                payload = evaluated.json()
-                if not isinstance(payload, Mapping) or payload.get("ok") is not True:
-                    raise ValueError("Camofox evaluation response omitted ok=true")
-                return payload.get("result")
-            finally:
+                opened.raise_for_status()
+                data = opened.json()
+                if not isinstance(data, Mapping):
+                    raise ValueError("Camofox tab response was not an object")
+                tab_id = str(data.get("tabId") or data.get("id") or "").strip()
+                if not tab_id:
+                    raise ValueError("Camofox did not return a tab id")
                 try:
-                    await client.delete(
-                        f"{base}/tabs/{tab_id}", params={"userId": user_id}, headers=headers
+                    evaluated = await client.post(
+                        f"{base}/tabs/{tab_id}/evaluate",
+                        json={"userId": user_id, "expression": expression},
+                        headers=headers,
                     )
-                except Exception:
-                    pass
+                    evaluated.raise_for_status()
+                    payload = evaluated.json()
+                    if not isinstance(payload, Mapping) or payload.get("ok") is not True:
+                        raise ValueError("Camofox evaluation response omitted ok=true")
+                    return payload.get("result")
+                finally:
+                    try:
+                        await client.delete(
+                            f"{base}/tabs/{tab_id}", params={"userId": user_id}, headers=headers
+                        )
+                    except Exception:
+                        pass
+        finally:
+            sem.release()
 
     async def _camofox(
         self, backend: BrowserBackendConfig, url: str, timeout_ms: int
@@ -670,68 +691,79 @@ class ExternalBrowserAdapter:
         token = str(opts.get("api_key", opts.get("access_key", ""))).strip()
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         base = backend.endpoint.rstrip("/")
-        async with self._client_factory(timeout=timeout_ms / 1000) as client:
-            opened = await client.post(
-                f"{base}/tabs",
-                json={
-                    "userId": user_id,
-                    "sessionKey": session_key,
-                    "listItemId": session_key,
-                    "url": url,
-                },
-                headers=headers,
-            )
-            opened.raise_for_status()
-            data = opened.json()
-            if not isinstance(data, Mapping):
-                raise ValueError("Camofox tab response was not an object")
-            tab_id = str(data.get("tabId") or data.get("id") or "").strip()
-            if not tab_id:
-                raise ValueError("Camofox did not return a tab id")
-            try:
-                # Camofox returns the tab before Reddit's client-side page has
-                # populated the accessibility tree. Poll briefly instead of
-                # treating the initial shell (often just "Skip to main
-                # content") as a parse failure.
-                text = ""
-                for attempt in range(10):
-                    snapshot = await client.get(
-                        f"{base}/tabs/{tab_id}/snapshot",
-                        params={"userId": user_id, "format": "text"},
-                        headers=headers,
-                    )
-                    snapshot.raise_for_status()
-                    document = snapshot.json()
-                    if not isinstance(document, Mapping):
-                        raise ValueError("Camofox snapshot response was not an object")
-                    text = str(document.get("snapshot") or document.get("text") or "")
-                    if (
-                        "/comments/" in text
-                        or origin.hostname not in {"reddit.com", "www.reddit.com"}
-                        or attempt == 9
-                    ):
-                        break
-                    await asyncio.sleep(1)
-            finally:
+        sem = get_browser_semaphore()
+        try:
+            await asyncio.wait_for(sem.acquire(), timeout=BROWSER_CONCURRENCY_WAIT_S)
+        except (TimeoutError, asyncio.TimeoutError) as exc:
+            raise BrowserConcurrencyUnavailable(
+                "browser concurrency limit reached for camofox navigate "
+                f"(wait={BROWSER_CONCURRENCY_WAIT_S}s)"
+            ) from exc
+        try:
+            async with self._client_factory(timeout=timeout_ms / 1000) as client:
+                opened = await client.post(
+                    f"{base}/tabs",
+                    json={
+                        "userId": user_id,
+                        "sessionKey": session_key,
+                        "listItemId": session_key,
+                        "url": url,
+                    },
+                    headers=headers,
+                )
+                opened.raise_for_status()
+                data = opened.json()
+                if not isinstance(data, Mapping):
+                    raise ValueError("Camofox tab response was not an object")
+                tab_id = str(data.get("tabId") or data.get("id") or "").strip()
+                if not tab_id:
+                    raise ValueError("Camofox did not return a tab id")
                 try:
-                    await client.delete(
-                        f"{base}/tabs/{tab_id}", params={"userId": user_id}, headers=headers
-                    )
-                except Exception:
-                    pass
-        return (
-            RenderedContent(
-                snapshot=text,
-                final_url=str(document["url"]) if document.get("url") else None,
-                snapshot_truncated=(
-                    bool(document.get("truncated") or document.get("hasMore"))
-                    if "truncated" in document or "hasMore" in document
-                    else None
+                    # Camofox returns the tab before Reddit's client-side page has
+                    # populated the accessibility tree. Poll briefly instead of
+                    # treating the initial shell (often just "Skip to main
+                    # content") as a parse failure.
+                    text = ""
+                    for attempt in range(10):
+                        snapshot = await client.get(
+                            f"{base}/tabs/{tab_id}/snapshot",
+                            params={"userId": user_id, "format": "text"},
+                            headers=headers,
+                        )
+                        snapshot.raise_for_status()
+                        document = snapshot.json()
+                        if not isinstance(document, Mapping):
+                            raise ValueError("Camofox snapshot response was not an object")
+                        text = str(document.get("snapshot") or document.get("text") or "")
+                        if (
+                            "/comments/" in text
+                            or origin.hostname not in {"reddit.com", "www.reddit.com"}
+                            or attempt == 9
+                        ):
+                            break
+                        await asyncio.sleep(1)
+                finally:
+                    try:
+                        await client.delete(
+                            f"{base}/tabs/{tab_id}", params={"userId": user_id}, headers=headers
+                        )
+                    except Exception:
+                        pass
+            return (
+                RenderedContent(
+                    snapshot=text,
+                    final_url=str(document["url"]) if document.get("url") else None,
+                    snapshot_truncated=(
+                        bool(document.get("truncated") or document.get("hasMore"))
+                        if "truncated" in document or "hasMore" in document
+                        else None
+                    ),
                 ),
-            ),
-            [],
-            False,
-        )
+                [],
+                False,
+            )
+        finally:
+            sem.release()
 
     async def _playwright(
         self, backend: BrowserBackendConfig, url: str, wait_ms: int, timeout_ms: int, limit: int

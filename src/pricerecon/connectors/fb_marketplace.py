@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import asyncio
 import os
+import re
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote_plus
@@ -34,6 +35,9 @@ class FacebookMarketplaceConnector(BaseConnector):
         max_listings_per_hour: int = 150,
     ) -> None:
         self.location = location or os.getenv("FB_MARKETPLACE_LOCATION")
+        # Coordinates passed in (per-watch sources[].config or connector config)
+        # rather than inherited from the FB_MARKETPLACE_* environment defaults.
+        self._explicit_coordinates = latitude is not None or longitude is not None
         lat_env = os.getenv("FB_MARKETPLACE_LAT")
         lon_env = os.getenv("FB_MARKETPLACE_LON")
         self.latitude = latitude if latitude is not None else (float(lat_env) if lat_env else None)
@@ -175,6 +179,60 @@ class FacebookMarketplaceConnector(BaseConnector):
         ]
         return self._cards_to_listings(cards)
 
+    # Regex patterns for the Camofox accessibility-tree snapshot.  Each
+    # listing card is a YAML-like block:
+    #   - link "Title, £Price, Location, listing 12345" [e42]:
+    #       - /url: /marketplace/item/12345/?ref=search...
+    #       - img "Title in Location"
+    #       - text: £Price
+    _SNAPSHOT_LINK_RE = re.compile(
+        r'-\s+link\s+"(.+?)"\s*\[e\d+\]:\s*\n'
+        r"\s+-\s+/url:\s+(?:https?://www\.facebook\.com)?(/marketplace/item/\d+)",
+        re.MULTILINE,
+    )
+    _SNAPSHOT_PRICE_RE = re.compile(r"£\s*([\d,]+(?:\.\d{2})?)")
+
+    # The link's accessible name is "Title, £Price[, reduced from £Was],
+    # Town[, Region][, United Kingdom][, listing <id>]".
+    _ACCESSIBLE_NAME_RE = re.compile(
+        r"^(?P<title>.*?),\s*£\s*(?P<price>[\d,]+(?:\.\d{2})?)"
+        r"(?:,\s*reduced from £\s*[\d,]+(?:\.\d{2})?)?"
+        r"(?:,\s*(?P<location>.*?))?"
+        r"(?:,\s*listing\s+\d+)?\s*$"
+    )
+
+    @classmethod
+    def _split_accessible_name(cls, accessible_name: str) -> tuple[str, str, str | None]:
+        """Split a card's accessible name into (title, price text, location)."""
+        name = re.sub(r",\s*listing\s+\d+\s*$", "", accessible_name).strip()
+        match = cls._ACCESSIBLE_NAME_RE.match(name)
+        if match is None:
+            price_match = cls._SNAPSHOT_PRICE_RE.search(name)
+            return name, f"£{price_match.group(1)}" if price_match else "", None
+        location = (match.group("location") or "").strip()
+        location = re.sub(r",?\s*United Kingdom$", "", location).strip(" ,")
+        return match.group("title").strip(), f"£{match.group('price')}", location or None
+
+    def _parse_camofox_snapshot(self, snapshot: str) -> list[NormalizedListing]:
+        """Parse a Camofox accessibility-tree text snapshot into listings.
+
+        Camofox returns an a11y text tree, not HTML. Each Marketplace listing is
+        a ``link`` node whose accessible name carries the title, price and the
+        seller's town, with a child ``/url:`` line holding the item path.
+        """
+        cards: list[dict[str, str]] = []
+        for match in self._SNAPSHOT_LINK_RE.finditer(snapshot):
+            title, price_text, location = self._split_accessible_name(match.group(1))
+            card = {
+                "title": title,
+                "url": f"https://www.facebook.com{match.group(2)}",
+                "text": price_text,
+            }
+            if location:
+                card["location"] = location
+            cards.append(card)
+        return self._cards_to_listings(cards)
+
     def _cards_to_listings(self, cards: list[dict[str, str]]) -> list[NormalizedListing]:
         """Normalize cards shared by local and external-browser acquisitions."""
         listings: list[NormalizedListing] = []
@@ -195,7 +253,7 @@ class FacebookMarketplaceConnector(BaseConnector):
                     url=card.get("url") or "",
                     timestamp_seen=datetime.now(timezone.utc),
                     seller_or_store=None,
-                    location=self.location,
+                    location=card.get("location") or self.location,
                     product_normalized=None,
                     variant_normalized=None,
                     condition=None,
@@ -216,9 +274,35 @@ class FacebookMarketplaceConnector(BaseConnector):
             )
         return listings
 
+    def _reject_ignored_coordinates(self) -> None:
+        """Fail loudly when per-watch coordinates would be silently ignored.
+
+        A logged-in Marketplace session searches around the profile's saved
+        location: Facebook ignores the URL's latitude/longitude/radius and the
+        /marketplace/<city>/ slug (verified live 2026-12-18, #217). Searching an
+        other area needs a Camofox profile whose saved location is that area,
+        selected per source with ``camofox_user_id``.
+        """
+        adapter = getattr(self, "_external_browser", None)
+        if not self._explicit_coordinates or adapter is None:
+            return
+        if not adapter.has_authenticated_camofox_profile():
+            return
+        raise ConnectorDegradedError(
+            status=ConnectorStatus.unknown_error,
+            message=(
+                "Facebook Marketplace searches around the logged-in profile's saved "
+                "location and ignores per-watch latitude/longitude. Select an area "
+                "profile with sources[].config.camofox_user_id instead."
+            ),
+            connector_id=self.connector_id,
+            detail={"reason": "coordinates_ignored_by_profile"},
+        )
+
     async def search(
         self, query: str, filters: dict[str, Any] | None = None
     ) -> list[NormalizedListing]:
+        self._reject_ignored_coordinates()
         external_url = self._search_url(query, filters)
         browser_result = await self.navigate_external_browser(external_url)
         if browser_result is None:
@@ -228,9 +312,18 @@ class FacebookMarketplaceConnector(BaseConnector):
                 connector_id=self.connector_id,
                 detail={"missing": ["browser_backend"]},
             )
-        if browser_result.degraded or not browser_result.rendered.html:
+        if browser_result.degraded:
             raise as_connector_degraded_error(browser_result, self.connector_id)
-        external_listings = self._parse_external_html(browser_result.rendered.html)
+        rendered = browser_result.rendered
+        # Camofox returns an accessibility-tree text snapshot, not HTML.
+        # Use whichever content channel the backend populated.  Both must be
+        # empty to be a degradation — a non-empty snapshot is valid content.
+        if rendered.html:
+            external_listings = self._parse_external_html(rendered.html)
+        elif rendered.snapshot:
+            external_listings = self._parse_camofox_snapshot(rendered.snapshot)
+        else:
+            raise as_connector_degraded_error(browser_result, self.connector_id)
         if not external_listings:
             raise ConnectorDegradedError(
                 status=ConnectorStatus.parse_error,

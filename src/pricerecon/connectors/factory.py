@@ -11,7 +11,18 @@ from typing import Any
 # often copied from ``/api/sources`` with ``name`` included, so they must not
 # leak into connector constructors (which have connector-specific signatures
 # and reject unknown keywords; #217).
-OPERATIONAL_CONNECTOR_CONFIG_KEYS = frozenset({"enabled", "name"})
+OPERATIONAL_CONNECTOR_CONFIG_KEYS = frozenset(
+    {
+        "enabled",
+        "name",
+        # Browser controls are consumed by the post-construction external-browser
+        # adapter, never by strict connector constructors.
+        "browser_backend",
+        "browser_selection",
+        "camofox_user_id",
+        "camofox_session_key",
+    }
+)
 
 
 @dataclass(slots=True)

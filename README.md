@@ -206,6 +206,20 @@ The `shopify` connector is a store-specific retailer connector. It does not sear
 
 The FB Marketplace connector uses Playwright with browser fingerprinting and requires valid session cookies. Make sure your use complies with Facebook's terms and local policy. The connector is intended for self-hosted, low-rate, manual monitoring only.
 
+#### Searching more than one area
+
+A logged-in Marketplace session searches around the **profile's saved location**. Facebook ignores the search URL's `latitude`, `longitude` and `radius`, and the `/marketplace/<city>/` slug (checked live in #217). To cover a second area, give it its own Camofox profile:
+
+1. Log a new Camofox profile into Facebook, for example user id `fb-marketplace-norfolk` with the same session key as the main profile. In Marketplace, set its location and radius to the area, for example Norwich, 60 km.
+2. Point that area's watches at the profile through the source config. The backend stays the same; only the Camofox user changes:
+
+   ```json
+   {"connector": "facebook_marketplace",
+    "config": {"browser_backend": "facebook_camofox", "camofox_user_id": "fb-marketplace-norfolk"}}
+   ```
+
+Watches without `camofox_user_id` keep using the main profile. Per-watch `latitude`/`longitude` with a logged-in profile fail the check with `coordinates_ignored_by_profile`, rather than silently searching the profile's area. Each listing's `location` is the seller's town from the card, so a result from the wrong area is visible.
+
 ## How to Add a Connector
 
 PriceRecon supports two types of connectors:

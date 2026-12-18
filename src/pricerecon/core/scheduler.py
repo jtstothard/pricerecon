@@ -31,6 +31,9 @@ class WatchScheduler:
         self.automatic_checks = automatic_checks
         self._watch_jobs: dict[int, str] = {}  # watch_id -> job_id mapping
         self._watch_check_fn: Optional[Callable] = None
+        # Serialize complete watch runs so Camofox never sees overlapping
+        # multi-tab lifecycles from the scheduler.
+        self._watch_execution_lock = asyncio.Lock()
 
     def set_watch_check_function(self, fn: Callable) -> None:
         """Set the function to call when a watch check is triggered.
@@ -109,7 +112,10 @@ class WatchScheduler:
             misfire_grace_time=300,
         )
 
-        # Fire the first run immediately in a background task
+        # Fire the first run immediately in a background task. Overlap between
+        # concurrent watch runs is prevented by _watch_execution_lock, so the
+        # startup burst serializes instead of cross-contaminating shared
+        # browser contexts.
         if self.automatic_checks:
             asyncio.create_task(self._execute_watch(watch_id, schedule))
 
@@ -227,16 +233,20 @@ class WatchScheduler:
             logger.debug(f"Watch {watch_id} skipped (outside time window)")
             return
 
-        logger.info(f"Executing watch {watch_id}")
+        # A complete watch run owns the browser backend for its lifetime.
+        # Tab-creation limits alone are insufficient because connectors keep
+        # tabs alive while fetching snapshots and details.
+        async with self._watch_execution_lock:
+            logger.info(f"Executing watch {watch_id}")
 
-        # Call the watch check function
-        if self._watch_check_fn:
-            try:
-                await self._watch_check_fn(watch_id)
-            except Exception as e:
-                logger.error(f"Watch {watch_id} check failed: {e}", exc_info=True)
-        else:
-            logger.warning(f"No watch check function set for watch {watch_id}")
+            # Call the watch check function
+            if self._watch_check_fn:
+                try:
+                    await self._watch_check_fn(watch_id)
+                except Exception as e:
+                    logger.error(f"Watch {watch_id} check failed: {e}", exc_info=True)
+            else:
+                logger.warning(f"No watch check function set for watch {watch_id}")
 
     def _on_job_executed(self, event: JobEvent) -> None:
         """Log job execution events for monitoring.

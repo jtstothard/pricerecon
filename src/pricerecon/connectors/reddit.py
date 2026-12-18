@@ -102,6 +102,22 @@ class _RedditConnector(TemplateConnector):
         self._api_max_retries = int(os.getenv("PRICERECON_REDDIT_API_MAX_RETRIES", "2"))
         self._browser_max_retries = int(os.getenv("PRICERECON_REDDIT_BROWSER_MAX_RETRIES", "1"))
 
+    def _render_url(self, *, query: str, filters: dict[str, Any]) -> str:
+        """Render the subreddit-search RSS URL with the URL-encoded query.
+
+        Reddit's per-subreddit search RSS accepts ``q`` and ``restrict_sr=1`` so
+        the upstream feed is already query-scoped. The generic template renderer
+        would produce the recent-posts feed (``/new/.rss``) which only contains
+        the newest ~25 posts and filters to zero for rare queries; searching
+        upstream keeps the RSS lane a real search fallback. Sorting by ``new``
+        preserves recency semantics. No credentials are required for RSS.
+        """
+        limit = int(filters.get("limit") or 25)
+        return (
+            f"https://www.reddit.com/r/{self.SUBREDDIT}/search.rss?"
+            f"q={quote_plus(query)}&restrict_sr=1&sort=new&limit={limit}"
+        )
+
     async def _retry_with_backoff(
         self,
         func: Callable[..., Any],
