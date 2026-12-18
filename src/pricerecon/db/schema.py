@@ -50,11 +50,55 @@ def _seed_sources(conn: sqlite3.Connection) -> None:
         print(f"Warning: failed to seed sources: {e}")
 
 
+def _drop_watch_source_refs(cursor: sqlite3.Cursor, connector_id: str) -> None:
+    """Remove a retired connector from every watch's sources and source_queries."""
+    cursor.execute("SELECT id, config_json FROM watches")
+    for watch_id, config_json in cursor.fetchall():
+        try:
+            config = json.loads(config_json)
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if not isinstance(config, dict):
+            continue
+        changed = False
+        sources = config.get("sources")
+        if isinstance(sources, list):
+            kept = [
+                s
+                for s in sources
+                if not (isinstance(s, dict) and s.get("connector") == connector_id)
+            ]
+            if len(kept) != len(sources):
+                config["sources"] = kept
+                changed = True
+        source_queries = config.get("source_queries")
+        if isinstance(source_queries, dict) and connector_id in source_queries:
+            del source_queries[connector_id]
+            changed = True
+        if changed:
+            cursor.execute(
+                "UPDATE watches SET config_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (json.dumps(config), watch_id),
+            )
+
+
 def _migrate_connector_ids(conn: sqlite3.Connection) -> None:
     """Repair persisted source/watch ids that predate registry naming fixes."""
-    from pricerecon.connectors import CONNECTOR_ID_ALIASES
+    from pricerecon.connectors import CONNECTOR_ID_ALIASES, RETIRED_CONNECTOR_IDS
 
     cursor = conn.cursor()
+    cursor.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='connector_health'")
+    has_health = cursor.fetchone() is not None
+    cursor.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='watches'")
+    has_watches = cursor.fetchone() is not None
+
+    for retired_id in RETIRED_CONNECTOR_IDS:
+        cursor.execute("DELETE FROM sources WHERE connector_id = ?", (retired_id,))
+        if has_health:
+            cursor.execute("DELETE FROM connector_health WHERE connector_id = ?", (retired_id,))
+        if has_watches:
+            _drop_watch_source_refs(cursor, retired_id)
+
     for legacy_id, canonical_id in CONNECTOR_ID_ALIASES.items():
         # ``sources.connector_id`` is unique.  If the canonical row already
         # exists, the legacy duplicate can be removed; otherwise rename it.
@@ -67,6 +111,10 @@ def _migrate_connector_ids(conn: sqlite3.Connection) -> None:
                 "UPDATE sources SET connector_id = ? WHERE connector_id = ?",
                 (canonical_id, legacy_id),
             )
+        # Health is keyed by the id that ran; a legacy id's row never refreshes
+        # and would otherwise sit in /api/sources as a permanent error.
+        if has_health:
+            cursor.execute("DELETE FROM connector_health WHERE connector_id = ?", (legacy_id,))
         # Keep the display/config name aligned with the persisted registry id.
         cursor.execute("SELECT config_json FROM sources WHERE connector_id = ?", (canonical_id,))
         source_row = cursor.fetchone()
